@@ -1,0 +1,602 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Neon Vault | Encrypted MQTT Notes</title>
+    <!-- Paho MQTT -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/paho-mqtt/1.0.1/mqttws31.min.js"></script>
+    <!-- Font Awesome -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <!-- Google Fonts -->
+    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600&display=swap" rel="stylesheet">
+    
+    <style>
+        :root {
+            --primary: #6366f1;
+            --accent: #8b5cf6;
+            --bg-gradient: linear-gradient(135deg, #0f172a 0%, #1e1b4b 100%);
+            --glass-bg: rgba(30, 41, 59, 0.7);
+            --glass-border: rgba(255, 255, 255, 0.1);
+            --text-main: #f1f5f9;
+            --text-muted: #94a3b8;
+            --danger: #ef4444;
+            --success: #10b981;
+        }
+
+        body {
+            font-family: 'Outfit', sans-serif;
+            background: var(--bg-gradient);
+            color: var(--text-main);
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            margin: 0;
+            overflow-x: hidden;
+        }
+
+        /* Ambient Background shapes */
+        .orb {
+            position: absolute;
+            border-radius: 50%;
+            filter: blur(80px);
+            z-index: -1;
+            opacity: 0.6;
+            animation: float 10s infinite ease-in-out;
+        }
+        .orb-1 { width: 300px; height: 300px; background: #4f46e5; top: -50px; left: -50px; }
+        .orb-2 { width: 400px; height: 400px; background: #9333ea; bottom: -100px; right: -100px; animation-delay: -5s;}
+
+        @keyframes float { 0%, 100% { transform: translate(0, 0); } 50% { transform: translate(30px, 50px); } }
+
+        .container {
+            background: var(--glass-bg);
+            backdrop-filter: blur(16px);
+            -webkit-backdrop-filter: blur(16px);
+            padding: 2.5rem;
+            border-radius: 24px;
+            box-shadow: 0 8px 32px rgba(0, 0, 0, 0.3);
+            width: 100%;
+            max-width: 420px;
+            border: 1px solid var(--glass-border);
+            transition: all 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+            position: relative;
+        }
+
+        .app-view { max-width: 650px; display: none; }
+        
+        header { text-align: center; margin-bottom: 2rem; }
+        h1 { font-size: 1.8rem; margin: 0; background: linear-gradient(to right, #818cf8, #c084fc); -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
+        p.subtitle { color: var(--text-muted); font-size: 0.9rem; margin-top: 5px; }
+
+        .input-group { margin-bottom: 1.2rem; position: relative; }
+        
+        .input-icon {
+            position: absolute;
+            left: 15px;
+            top: 50%;
+            transform: translateY(-50%);
+            color: var(--text-muted);
+            pointer-events: none;
+        }
+
+        input, textarea {
+            width: 100%;
+            padding: 14px 14px 14px 45px;
+            background: rgba(15, 23, 42, 0.6);
+            border: 1px solid var(--glass-border);
+            border-radius: 12px;
+            color: white;
+            font-size: 1rem;
+            box-sizing: border-box;
+            outline: none;
+            transition: all 0.2s;
+            font-family: inherit;
+        }
+        
+        textarea { padding: 14px; min-height: 120px; resize: vertical; }
+
+        input:focus, textarea:focus { 
+            border-color: var(--primary); 
+            background: rgba(15, 23, 42, 0.9);
+            box-shadow: 0 0 0 4px rgba(99, 102, 241, 0.1); 
+        }
+
+        button {
+            width: 100%;
+            padding: 14px;
+            background: linear-gradient(to right, var(--primary), var(--accent));
+            color: white;
+            border: none;
+            border-radius: 12px;
+            font-size: 1rem;
+            font-weight: 600;
+            cursor: pointer;
+            transition: transform 0.2s, box-shadow 0.2s;
+            margin-top: 0.5rem;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            gap: 10px;
+        }
+
+        button:hover { transform: translateY(-2px); box-shadow: 0 10px 20px -10px var(--primary); }
+        button:active { transform: translateY(0); }
+        button:disabled { opacity: 0.7; cursor: not-allowed; transform: none; }
+
+        .btn-secondary {
+            background: rgba(255,255,255,0.05);
+            border: 1px solid var(--glass-border);
+            margin-top: 0;
+            width: auto;
+            padding: 8px 16px;
+            font-size: 0.9rem;
+        }
+        .btn-secondary:hover { background: rgba(255,255,255,0.1); }
+
+        .toggle-text {
+            text-align: center;
+            margin-top: 1.5rem;
+            font-size: 0.9rem;
+            color: var(--text-muted);
+        }
+        .toggle-text span { color: var(--accent); cursor: pointer; font-weight: 600; }
+        .toggle-text span:hover { text-decoration: underline; }
+
+        .status-msg {
+            min-height: 20px;
+            margin-top: 15px;
+            font-size: 0.85rem;
+            text-align: center;
+            opacity: 0;
+            transition: opacity 0.3s;
+        }
+        .status-msg.visible { opacity: 1; }
+        .error { color: #f87171; }
+        .success { color: #34d399; }
+
+        /* Notes List */
+        .notes-area { margin-top: 2rem; border-top: 1px solid var(--glass-border); padding-top: 1rem; }
+        .notes-list { list-style: none; padding: 0; max-height: 450px; overflow-y: auto; }
+        
+        /* Scrollbar styling */
+        .notes-list::-webkit-scrollbar { width: 6px; }
+        .notes-list::-webkit-scrollbar-track { background: transparent; }
+        .notes-list::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.1); border-radius: 3px; }
+
+        .note-card {
+            background: rgba(255, 255, 255, 0.03);
+            padding: 15px;
+            border-radius: 12px;
+            margin-bottom: 12px;
+            border: 1px solid transparent;
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-start;
+            animation: slideIn 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
+            transition: border-color 0.2s;
+        }
+        .note-card:hover { border-color: rgba(99, 102, 241, 0.3); background: rgba(255, 255, 255, 0.05); }
+
+        .note-content { flex: 1; white-space: pre-wrap; word-break: break-word; font-size: 0.95rem; line-height: 1.5; }
+        .note-meta { font-size: 0.75rem; color: var(--text-muted); margin-bottom: 5px; display: block; }
+        
+        .delete-btn {
+            color: var(--text-muted);
+            cursor: pointer;
+            margin-left: 15px;
+            font-size: 1rem;
+            padding: 5px;
+            border-radius: 4px;
+            transition: all 0.2s;
+        }
+        .delete-btn:hover { color: var(--danger); background: rgba(239, 68, 68, 0.1); }
+
+        @keyframes slideIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+        
+        .loader { width: 18px; height: 18px; border: 2px solid #FFF; border-bottom-color: transparent; border-radius: 50%; display: inline-block; box-sizing: border-box; animation: rotation 1s linear infinite; }
+        @keyframes rotation { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+
+        /* Connection Status */
+        .mqtt-badge {
+            position: absolute; top: 20px; right: 20px;
+            font-size: 0.7rem; padding: 4px 8px; border-radius: 20px;
+            background: rgba(0,0,0,0.3); color: var(--text-muted);
+            display: flex; align-items: center; gap: 6px;
+        }
+        .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--danger); transition: background 0.3s; }
+        .dot.connected { background: var(--success); box-shadow: 0 0 8px var(--success); }
+    </style>
+</head>
+<body>
+
+    <div class="orb orb-1"></div>
+    <div class="orb orb-2"></div>
+
+    <!-- AUTH SCREEN -->
+    <div class="container" id="auth-screen">
+        <header>
+            <h1><i class="fa-solid fa-vault"></i> Neon Vault</h1>
+            <p class="subtitle" id="auth-subtitle">Secure Cloud Storage</p>
+        </header>
+
+        <div class="input-group">
+            <i class="fa-solid fa-user input-icon"></i>
+            <input type="text" id="username" placeholder="Username" autocomplete="off">
+        </div>
+        <div class="input-group">
+            <i class="fa-solid fa-lock input-icon"></i>
+            <input type="password" id="password" placeholder="Password" autocomplete="new-password">
+        </div>
+
+        <button onclick="handleAuth()" id="submit-btn">
+            <span id="btn-text">Unlock Vault</span>
+        </button>
+
+        <div class="status-msg" id="auth-msg"></div>
+
+        <div class="toggle-text">
+            <span id="toggle-action" onclick="toggleMode()">New here? Create Account</span>
+        </div>
+    </div>
+
+    <!-- APP SCREEN -->
+    <div class="container app-view" id="app-screen">
+        <div class="mqtt-badge">
+            <div class="dot" id="connection-dot"></div>
+            <span id="connection-text">Offline</span>
+        </div>
+
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.5rem;">
+            <h2 style="margin:0; font-size:1.4rem;">My Notes</h2>
+            <button class="btn-secondary" onclick="logout()"><i class="fa-solid fa-power-off"></i> Exit</button>
+        </div>
+        
+        <div class="input-group">
+            <textarea id="note-input" placeholder="Write something secret..."></textarea>
+        </div>
+        <button onclick="addNote()"><i class="fa-solid fa-shield-halved"></i> Encrypt & Save</button>
+
+        <div class="notes-area">
+            <ul class="notes-list" id="notes-list"></ul>
+        </div>
+    </div>
+
+    <script>
+        // ==========================================
+        // 1. UTILS
+        // ==========================================
+        const Utils = {
+            toHex: buf => Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join(''),
+            fromHex: hex => new Uint8Array(hex.match(/.{1,2}/g).map(byte => parseInt(byte, 16))),
+            generateSalt: () => window.crypto.getRandomValues(new Uint8Array(16)),
+            generateIV: () => window.crypto.getRandomValues(new Uint8Array(12))
+        };
+
+        // ==========================================
+        // 2. CRYPTO ENGINE
+        // ==========================================
+        const Crypto = {
+            deriveKey: async (password, saltBuffer) => {
+                const enc = new TextEncoder();
+                const keyMaterial = await crypto.subtle.importKey(
+                    "raw", enc.encode(password), { name: "PBKDF2" }, false, ["deriveKey"]
+                );
+                return await crypto.subtle.deriveKey(
+                    { name: "PBKDF2", salt: saltBuffer, iterations: 100000, hash: "SHA-256" },
+                    keyMaterial,
+                    { name: "AES-GCM", length: 256 },
+                    false, ["encrypt", "decrypt"]
+                );
+            },
+
+            encrypt: async (key, text) => {
+                const iv = Utils.generateIV();
+                const enc = new TextEncoder();
+                const encrypted = await crypto.subtle.encrypt(
+                    { name: "AES-GCM", iv: iv }, key, enc.encode(text)
+                );
+                return { ct: Utils.toHex(encrypted), iv: Utils.toHex(iv) };
+            },
+
+            decrypt: async (key, ctHex, ivHex) => {
+                try {
+                    const decrypted = await crypto.subtle.decrypt(
+                        { name: "AES-GCM", iv: Utils.fromHex(ivHex) },
+                        key, Utils.fromHex(ctHex)
+                    );
+                    return new TextDecoder().decode(decrypted);
+                } catch { return null; }
+            }
+        };
+
+        // ==========================================
+        // 3. MQTT ENGINE
+        // ==========================================
+        const MQTT_CONFIG = {
+            host: "broker.emqx.io",
+            port: 8083,
+            path: "/mqtt",
+            topicRoot: "neon_vault/v2/users/"
+        };
+
+        let client = null;
+        let isConnected = false;
+
+        const Mqtt = {
+            connect: (clientId) => new Promise((resolve, reject) => {
+                client = new Paho.MQTT.Client(MQTT_CONFIG.host, MQTT_CONFIG.port, MQTT_CONFIG.path, clientId);
+                client.onConnectionLost = (obj) => {
+                    console.warn("Lost connection", obj);
+                    updateConnStatus(false);
+                };
+                client.onMessageArrived = (msg) => { /* Handled in auth flow */ };
+                
+                client.connect({
+                    useSSL: false,
+                    timeout: 5,
+                    onSuccess: () => { updateConnStatus(true); resolve(); },
+                    onFailure: (e) => reject(e)
+                });
+            }),
+
+            // Subscribe and wait for ONE retained message (or timeout)
+            fetchUser: (username) => new Promise((resolve) => {
+                const topic = MQTT_CONFIG.topicRoot + username;
+                let received = false;
+
+                const tempHandler = (msg) => {
+                    if (msg.destinationName === topic) {
+                        received = true;
+                        resolve(msg.payloadString ? JSON.parse(msg.payloadString) : null);
+                    }
+                };
+
+                client.onMessageArrived = tempHandler;
+                client.subscribe(topic);
+
+                // If no message in 2s, assume user doesn't exist
+                setTimeout(() => {
+                    if (!received) resolve(null);
+                }, 2000);
+            }),
+
+            save: (username, dataObj) => {
+                if (!client || !isConnected) return;
+                const msg = new Paho.MQTT.Message(JSON.stringify(dataObj));
+                msg.destinationName = MQTT_CONFIG.topicRoot + username;
+                msg.retained = true; 
+                client.send(msg);
+            }
+        };
+
+        // ==========================================
+        // 4. APP STATE
+        // ==========================================
+        let isLoginMode = true;
+        let sessionKey = null;
+        let currentUser = null;
+        let currentSalt = null; // Hex string
+        let notesData = []; // [{id, ct, iv, date}]
+
+        // ==========================================
+        // 5. UI LOGIC
+        // ==========================================
+        const els = {
+            authScreen: document.getElementById('auth-screen'),
+            appScreen: document.getElementById('app-screen'),
+            title: document.querySelector('h1'),
+            subtitle: document.getElementById('auth-subtitle'),
+            btn: document.getElementById('submit-btn'),
+            btnText: document.getElementById('btn-text'),
+            toggleAction: document.getElementById('toggle-action'),
+            msg: document.getElementById('auth-msg'),
+            notesList: document.getElementById('notes-list'),
+            noteInput: document.getElementById('note-input'),
+            userIn: document.getElementById('username'),
+            passIn: document.getElementById('password')
+        };
+
+        function toggleMode() {
+            isLoginMode = !isLoginMode;
+            els.subtitle.textContent = isLoginMode ? "Secure Cloud Storage" : "Create your encrypted space";
+            els.btnText.textContent = isLoginMode ? "Unlock Vault" : "Create Account";
+            els.toggleAction.textContent = isLoginMode ? "New here? Create Account" : "Have an account? Login";
+            els.msg.className = 'status-msg'; 
+            els.msg.textContent = '';
+        }
+
+        function updateConnStatus(status) {
+            isConnected = status;
+            const dot = document.getElementById('connection-dot');
+            const txt = document.getElementById('connection-text');
+            if (status) {
+                dot.classList.add('connected');
+                txt.textContent = "Secure Link";
+            } else {
+                dot.classList.remove('connected');
+                txt.textContent = "Offline";
+            }
+        }
+
+        async function handleAuth() {
+            const user = els.userIn.value.trim().toLowerCase();
+            const pass = els.passIn.value;
+
+            if (!user || !pass) return showMsg("Please fill all fields", "error");
+
+            setLoading(true);
+
+            try {
+                // 1. Connect anonymously first to check user/get salt
+                const tempId = "vault_guest_" + Date.now();
+                if(!client) await Mqtt.connect(tempId);
+
+                // 2. Fetch User Data
+                const userData = await Mqtt.fetchUser(user);
+
+                if (isLoginMode) {
+                    // LOGIN FLOW
+                    if (!userData) throw new Error("User does not exist.");
+                    
+                    // Derive Key using stored Salt
+                    const saltBuffer = Utils.fromHex(userData.salt);
+                    sessionKey = await Crypto.deriveKey(pass, saltBuffer);
+
+                    // Validate Password by trying to decrypt check string
+                    const check = await Crypto.decrypt(sessionKey, userData.check.ct, userData.check.iv);
+                    if (check !== "VALID") throw new Error("Incorrect Password.");
+
+                    // Load Data
+                    currentUser = user;
+                    currentSalt = userData.salt;
+                    notesData = userData.notes || [];
+                    enterApp();
+
+                } else {
+                    // SIGNUP FLOW
+                    if (userData) throw new Error("Username already taken.");
+
+                    // Generate New Salt & Key
+                    const saltBuffer = Utils.generateSalt();
+                    currentSalt = Utils.toHex(saltBuffer);
+                    sessionKey = await Crypto.deriveKey(pass, saltBuffer);
+
+                    // Create Validator
+                    const validator = await Crypto.encrypt(sessionKey, "VALID");
+
+                    // Initial Payload
+                    const payload = {
+                        salt: currentSalt,
+                        check: validator,
+                        notes: []
+                    };
+
+                    // Save to Cloud
+                    Mqtt.save(user, payload);
+                    currentUser = user;
+                    notesData = [];
+                    
+                    showMsg("Account created! Logging in...", "success");
+                    setTimeout(enterApp, 1000);
+                }
+
+            } catch (err) {
+                showMsg(err.message || "Connection Error", "error");
+                setLoading(false);
+            }
+        }
+
+        function enterApp() {
+            els.authScreen.style.display = 'none';
+            els.appScreen.style.display = 'block';
+            els.passIn.value = '';
+            renderNotes();
+            
+            // Re-subscribe to user topic to listen for updates (sync)
+            client.onMessageArrived = (msg) => {
+                if(msg.destinationName.includes(currentUser)) {
+                    const data = JSON.parse(msg.payloadString);
+                    if(data.notes) {
+                        notesData = data.notes;
+                        renderNotes();
+                    }
+                }
+            };
+            client.subscribe(MQTT_CONFIG.topicRoot + currentUser);
+        }
+
+        async function addNote() {
+            const text = els.noteInput.value.trim();
+            if(!text) return;
+
+            const encrypted = await Crypto.encrypt(sessionKey, text);
+            const newNote = {
+                id: Date.now(),
+                ct: encrypted.ct,
+                iv: encrypted.iv,
+                date: new Date().toLocaleDateString()
+            };
+
+            notesData.push(newNote);
+            syncData();
+            
+            els.noteInput.value = '';
+            renderNotes();
+        }
+
+        async function removeNote(id) {
+            if(confirm("Delete this note permanently?")) {
+                notesData = notesData.filter(n => n.id !== id);
+                syncData();
+                renderNotes();
+            }
+        }
+
+        // Encrypt validator + current notes and push to MQTT
+        async function syncData() {
+            const validator = await Crypto.encrypt(sessionKey, "VALID");
+            const payload = {
+                salt: currentSalt,
+                check: validator,
+                notes: notesData
+            };
+            Mqtt.save(currentUser, payload);
+        }
+
+        async function renderNotes() {
+            els.notesList.innerHTML = '';
+            // Sort by ID (timestamp) desc
+            const sorted = [...notesData].sort((a,b) => b.id - a.id);
+
+            if(sorted.length === 0) {
+                els.notesList.innerHTML = '<li style="text-align:center; color:#64748b; margin-top:20px;">No notes yet. Start writing!</li>';
+                return;
+            }
+
+            for(const n of sorted) {
+                const plain = await Crypto.decrypt(sessionKey, n.ct, n.iv);
+                if(!plain) continue; // Skip if decryption fails (shouldn't happen here)
+
+                const li = document.createElement('li');
+                li.className = 'note-card';
+                li.innerHTML = `
+                    <div class="note-content">
+                        <span class="note-meta">${n.date}</span>
+                        ${escapeHtml(plain)}
+                    </div>
+                    <i class="fa-solid fa-trash delete-btn" onclick="removeNote(${n.id})"></i>
+                `;
+                els.notesList.appendChild(li);
+            }
+        }
+
+        function logout() {
+            if(client) client.disconnect();
+            location.reload();
+        }
+
+        function showMsg(txt, type) {
+            els.msg.textContent = txt;
+            els.msg.className = `status-msg visible ${type}`;
+        }
+
+        function setLoading(state) {
+            if(state) {
+                els.btn.disabled = true;
+                els.btn.innerHTML = '<span class="loader"></span>';
+            } else {
+                els.btn.disabled = false;
+                els.btn.innerHTML = `<span id="btn-text">${isLoginMode ? "Unlock Vault" : "Create Account"}</span>`;
+            }
+        }
+
+        function escapeHtml(text) {
+            const div = document.createElement('div');
+            div.textContent = text;
+            return div.innerHTML;
+        }
+    </script>
+</body>
+</html>
