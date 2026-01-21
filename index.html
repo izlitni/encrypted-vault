@@ -312,11 +312,11 @@
         };
 
         // ==========================================
-        // 3. MQTT ENGINE
+        // 3. MQTT ENGINE (FIXED)
         // ==========================================
         const MQTT_CONFIG = {
             host: "broker.emqx.io",
-            port: 8083,
+            port: 8084, // CHANGED: 8084 is for WSS (Secure WebSockets)
             path: "/mqtt",
             topicRoot: "neon_vault/v2/users/"
         };
@@ -326,44 +326,84 @@
 
         const Mqtt = {
             connect: (clientId) => new Promise((resolve, reject) => {
+                // If client exists and is connected, just return
+                if (client && client.isConnected()) {
+                    resolve();
+                    return;
+                }
+
                 client = new Paho.MQTT.Client(MQTT_CONFIG.host, MQTT_CONFIG.port, MQTT_CONFIG.path, clientId);
+                
                 client.onConnectionLost = (obj) => {
                     console.warn("Lost connection", obj);
                     updateConnStatus(false);
                 };
-                client.onMessageArrived = (msg) => { /* Handled in auth flow */ };
+                client.onMessageArrived = (msg) => { /* Handled via dynamic subscriptions */ };
                 
-                client.connect({
-                    useSSL: false,
-                    timeout: 5,
-                    onSuccess: () => { updateConnStatus(true); resolve(); },
-                    onFailure: (e) => reject(e)
-                });
+                const options = {
+                    useSSL: true, // CHANGED: Must be true for Port 8084
+                    timeout: 10,
+                    onSuccess: () => { 
+                        updateConnStatus(true); 
+                        resolve(); 
+                    },
+                    onFailure: (e) => {
+                        updateConnStatus(false);
+                        reject(new Error("MQTT Connection Failed: " + e.errorMessage));
+                    }
+                };
+                
+                try {
+                    client.connect(options);
+                } catch (e) {
+                    reject(e);
+                }
             }),
 
             // Subscribe and wait for ONE retained message (or timeout)
-            fetchUser: (username) => new Promise((resolve) => {
-                const topic = MQTT_CONFIG.topicRoot + username;
-                let received = false;
+            fetchUser: async (username) => {
+                if (!client || !client.isConnected()) {
+                    throw new Error("Cannot fetch: Client not connected");
+                }
 
-                const tempHandler = (msg) => {
-                    if (msg.destinationName === topic) {
-                        received = true;
-                        resolve(msg.payloadString ? JSON.parse(msg.payloadString) : null);
+                return new Promise((resolve) => {
+                    const topic = MQTT_CONFIG.topicRoot + username;
+                    let received = false;
+
+                    const tempHandler = (msg) => {
+                        if (msg.destinationName === topic) {
+                            received = true;
+                            // Clean up this temporary handler to avoid duplicates
+                            client.onMessageArrived = (m) => { if(currentUser) handleSyncMessage(m); };
+                            resolve(msg.payloadString ? JSON.parse(msg.payloadString) : null);
+                        }
+                    };
+
+                    // Hijack message handler temporarily
+                    client.onMessageArrived = tempHandler;
+                    
+                    try {
+                        client.subscribe(topic);
+                    } catch (e) {
+                        resolve(null); // Fail gracefully
                     }
-                };
 
-                client.onMessageArrived = tempHandler;
-                client.subscribe(topic);
-
-                // If no message in 2s, assume user doesn't exist
-                setTimeout(() => {
-                    if (!received) resolve(null);
-                }, 2000);
-            }),
+                    // If no message in 2.5s, assume user doesn't exist
+                    setTimeout(() => {
+                        if (!received) {
+                            // Restore handler
+                            client.onMessageArrived = (m) => { if(currentUser) handleSyncMessage(m); };
+                            resolve(null);
+                        }
+                    }, 2500);
+                });
+            },
 
             save: (username, dataObj) => {
-                if (!client || !isConnected) return;
+                if (!client || !client.isConnected()) {
+                    console.error("Cannot save: Not connected");
+                    return;
+                }
                 const msg = new Paho.MQTT.Message(JSON.stringify(dataObj));
                 msg.destinationName = MQTT_CONFIG.topicRoot + username;
                 msg.retained = true; 
@@ -377,8 +417,8 @@
         let isLoginMode = true;
         let sessionKey = null;
         let currentUser = null;
-        let currentSalt = null; // Hex string
-        let notesData = []; // [{id, ct, iv, date}]
+        let currentSalt = null; 
+        let notesData = []; 
 
         // ==========================================
         // 5. UI LOGIC
@@ -431,7 +471,8 @@
             try {
                 // 1. Connect anonymously first to check user/get salt
                 const tempId = "vault_guest_" + Date.now();
-                if(!client) await Mqtt.connect(tempId);
+                // Ensure connection exists
+                await Mqtt.connect(tempId);
 
                 // 2. Fetch User Data
                 const userData = await Mqtt.fetchUser(user);
@@ -440,15 +481,12 @@
                     // LOGIN FLOW
                     if (!userData) throw new Error("User does not exist.");
                     
-                    // Derive Key using stored Salt
                     const saltBuffer = Utils.fromHex(userData.salt);
                     sessionKey = await Crypto.deriveKey(pass, saltBuffer);
 
-                    // Validate Password by trying to decrypt check string
                     const check = await Crypto.decrypt(sessionKey, userData.check.ct, userData.check.iv);
                     if (check !== "VALID") throw new Error("Incorrect Password.");
 
-                    // Load Data
                     currentUser = user;
                     currentSalt = userData.salt;
                     notesData = userData.notes || [];
@@ -458,22 +496,18 @@
                     // SIGNUP FLOW
                     if (userData) throw new Error("Username already taken.");
 
-                    // Generate New Salt & Key
                     const saltBuffer = Utils.generateSalt();
                     currentSalt = Utils.toHex(saltBuffer);
                     sessionKey = await Crypto.deriveKey(pass, saltBuffer);
 
-                    // Create Validator
                     const validator = await Crypto.encrypt(sessionKey, "VALID");
 
-                    // Initial Payload
                     const payload = {
                         salt: currentSalt,
                         check: validator,
                         notes: []
                     };
 
-                    // Save to Cloud
                     Mqtt.save(user, payload);
                     currentUser = user;
                     notesData = [];
@@ -483,6 +517,7 @@
                 }
 
             } catch (err) {
+                console.error(err);
                 showMsg(err.message || "Connection Error", "error");
                 setLoading(false);
             }
@@ -494,22 +529,31 @@
             els.passIn.value = '';
             renderNotes();
             
-            // Re-subscribe to user topic to listen for updates (sync)
-            client.onMessageArrived = (msg) => {
-                if(msg.destinationName.includes(currentUser)) {
+            // Re-subscribe and set permanent handler
+            client.subscribe(MQTT_CONFIG.topicRoot + currentUser);
+            client.onMessageArrived = handleSyncMessage;
+        }
+
+        function handleSyncMessage(msg) {
+            if(msg.destinationName.includes(currentUser)) {
+                try {
                     const data = JSON.parse(msg.payloadString);
                     if(data.notes) {
                         notesData = data.notes;
                         renderNotes();
                     }
-                }
-            };
-            client.subscribe(MQTT_CONFIG.topicRoot + currentUser);
+                } catch(e) { console.error("Sync parsing error"); }
+            }
         }
 
         async function addNote() {
             const text = els.noteInput.value.trim();
             if(!text) return;
+
+            // Ensure connection before adding
+            if(!client || !client.isConnected()) {
+                await Mqtt.connect("vault_user_" + Date.now());
+            }
 
             const encrypted = await Crypto.encrypt(sessionKey, text);
             const newNote = {
@@ -534,7 +578,6 @@
             }
         }
 
-        // Encrypt validator + current notes and push to MQTT
         async function syncData() {
             const validator = await Crypto.encrypt(sessionKey, "VALID");
             const payload = {
@@ -547,7 +590,6 @@
 
         async function renderNotes() {
             els.notesList.innerHTML = '';
-            // Sort by ID (timestamp) desc
             const sorted = [...notesData].sort((a,b) => b.id - a.id);
 
             if(sorted.length === 0) {
@@ -557,7 +599,7 @@
 
             for(const n of sorted) {
                 const plain = await Crypto.decrypt(sessionKey, n.ct, n.iv);
-                if(!plain) continue; // Skip if decryption fails (shouldn't happen here)
+                if(!plain) continue; 
 
                 const li = document.createElement('li');
                 li.className = 'note-card';
@@ -573,7 +615,7 @@
         }
 
         function logout() {
-            if(client) client.disconnect();
+            if(client && client.isConnected()) client.disconnect();
             location.reload();
         }
 
